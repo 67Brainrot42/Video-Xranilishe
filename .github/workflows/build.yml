@@ -55,8 +55,8 @@ jobs:
                   applicationId "com.video.storage"
                   minSdk 24
                   targetSdk 34
-                  versionCode 4
-                  versionName "2.0"
+                  versionCode 5
+                  versionName "2.1"
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -435,6 +435,7 @@ jobs:
           import androidx.activity.result.contract.ActivityResultContracts
           import androidx.appcompat.app.AppCompatActivity
           import androidx.media3.common.MediaItem
+          import androidx.media3.effect.Effects
           import androidx.media3.effect.Presentation
           import androidx.media3.transformer.Composition
           import androidx.media3.transformer.EditedMediaItem
@@ -609,23 +610,10 @@ jobs:
                   progressDialog!!.show()
                   done = false
 
-                  val presentation = try {
-                      val mmr = android.media.MediaMetadataRetriever()
-                      mmr.setDataSource(this, uri)
-                      val w = mmr.extractMetadata(
-                          android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH
-                      )?.toIntOrNull() ?: 1920
-                      val h = mmr.extractMetadata(
-                          android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT
-                      )?.toIntOrNull() ?: 1080
-                      mmr.release()
-                      if (h >= w) Presentation.createForWidth(360) else Presentation.createForHeight(360)
-                  } catch (_: Exception) {
-                      Presentation.createForHeight(360)
-                  }
+                  val presentation = Presentation.createForHeight(360)
 
                   val edited = EditedMediaItem.Builder(MediaItem.fromUri(uri))
-                      .setEffects(Effects(listOf(presentation), emptyList()))
+                      .setEffects(Effects(emptyList(), listOf(presentation)))
                       .build()
 
                   val t = Transformer.Builder(this)
@@ -846,23 +834,3 @@ jobs:
               }
           }
           EOF
-
-      - name: Установить JDK 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Установить Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
-
-      - name: Собрать APK
-        run: gradle assembleDebug --no-daemon
-
-      - name: Отдать APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: app-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
