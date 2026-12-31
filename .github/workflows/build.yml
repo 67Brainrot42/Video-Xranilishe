@@ -1,2 +1,561 @@
-1
-3
+name: Build APK
+
+on: [push, workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Забрать репозиторий
+        uses: actions/checkout@v4
+
+      - name: Создать структуру проекта
+        run: |
+          mkdir -p app/src/main/java/com/video/storage app/src/main/res/values
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = 'VideoXranilishe'
+          include ':app'
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.2.2' apply false
+              id 'org.jetbrains.kotlin.android' version '1.9.22' apply false
+          }
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2048m
+          android.useAndroidX=true
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
+          }
+          android {
+              namespace 'com.video.storage'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.video.storage'
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = '17' }
+          }
+          dependencies {
+              implementation 'androidx.appcompat:appcompat:1.6.1'
+              implementation 'androidx.core:core-ktx:1.12.0'
+              implementation 'androidx.recyclerview:recyclerview:1.3.2'
+              implementation 'androidx.media3:media3-common:1.3.1'
+              implementation 'androidx.media3:media3-exoplayer:1.3.1'
+              implementation 'androidx.media3:media3-datasource:1.3.1'
+              implementation 'androidx.media3:media3-transformer:1.3.1'
+              implementation 'androidx.media3:media3-effect:1.3.1'
+              implementation 'androidx.media3:media3-ui:1.3.1'
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application
+                  android:label="Видео-хранилище"
+                  android:allowBackup="true">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:configChanges="orientation|screenSize|screenLayout|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <activity
+                      android:name=".PlayerActivity"
+                      android:exported="false"
+                      android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/res/values/colors.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="bg">#FFFFFFFF</color>
+              <color name="teal">#FF26A69A</color>
+              <color name="gray_btn">#FFE0E0E0</color>
+              <color name="text_dark">#FF212121</color>
+              <color name="text_gray">#FF616161</color>
+          </resources>
+          EOF
+
+          cat > app/src/main/res/values/themes.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="Theme.App" parent="Theme.AppCompat.Light.NoActionBar">
+                  <item name="android:windowBackground">@color/bg</item>
+                  <item name="colorAccent">@color/teal</item>
+              </style>
+          </resources>
+          EOF
+
+          cat > app/src/main/java/com/video/storage/MainActivity.kt <<'EOF'
+          @file:OptIn(androidx.media3.common.util.UnstableApi::class)
+
+          package com.video.storage
+
+          import android.content.ContentValues
+          import android.content.Context
+          import android.content.Intent
+          import android.net.Uri
+          import android.os.Bundle
+          import android.provider.MediaStore
+          import android.provider.OpenableColumns
+          import android.view.ViewGroup
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.TextView
+          import android.widget.Toast
+          import androidx.activity.result.contract.ActivityResultContracts
+          import androidx.appcompat.app.AlertDialog
+          import androidx.appcompat.app.AppCompatActivity
+          import androidx.media3.common.Effects
+          import androidx.media3.common.MediaItem
+          import androidx.media3.effect.Presentation
+          import androidx.media3.transformer.Composition
+          import androidx.media3.transformer.EditedMediaItem
+          import androidx.media3.transformer.ExportException
+          import androidx.media3.transformer.ExportResult
+          import androidx.media3.transformer.Transformer
+          import java.io.File
+          import java.io.FileInputStream
+          import java.util.Locale
+
+          class MainActivity : AppCompatActivity() {
+
+              private val categories = listOf("Все", "Видео", "Фильм", "Сериал", "Аниме", "Стрим", "Нарезка", "Клип")
+              private val videos = ArrayList<Video>()
+              private var filter = "Все"
+              private lateinit var counter: TextView
+              private lateinit var listHolder: LinearLayout
+
+              private class Video(val uri: Uri, val name: String, val size: Long) {
+                  var category: String = "Видео"
+                  var compressed: Long = 0L
+              }
+
+              private val pickVideo = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                  if (uri != null) {
+                      try {
+                          contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                      } catch (_: Exception) {
+                      }
+                      showCategoryDialog(uri)
+                  }
+              }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  loadState()
+
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setBackgroundColor(0xFFFFFFFF.toInt())
+                      setPadding(dp(16), dp(16), dp(16), dp(16))
+                  }
+
+                  root.addView(TextView(this).apply {
+                      text = "Видео-хранилище"
+                      textSize = 24f
+                      setTextColor(0xFF212121.toInt())
+                  })
+
+                  counter = TextView(this).apply {
+                      textSize = 14f
+                      setTextColor(0xFF616161.toInt())
+                      setPadding(0, dp(6), 0, dp(6))
+                  }
+                  root.addView(counter)
+
+                  val chipsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                  for (c in categories) {
+                      chipsRow.addView(Button(this).apply {
+                          text = c
+                          textSize = 12f
+                          isAllCaps = false
+                          setOnClickListener { filter = c; refresh() }
+                      })
+                  }
+                  root.addView(android.widget.HorizontalScrollView(this).apply {
+                      layoutParams = LinearLayout.LayoutParams(MATCH, WRAP)
+                      addView(chipsRow)
+                  })
+
+                  root.addView(Button(this).apply {
+                      text = "ДОБАВИТЬ ВИДЕО"
+                      textSize = 16f
+                      setBackgroundColor(0xFFE0E0E0.toInt())
+                      setTextColor(0xFF212121.toInt())
+                      setOnClickListener { pickVideo.launch(arrayOf("video/*")) }
+                  }, LinearLayout.LayoutParams(MATCH, WRAP))
+
+                  val scroll = ScrollView(this).apply {
+                      layoutParams = LinearLayout.LayoutParams(MATCH, 0, 1f)
+                  }
+                  listHolder = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                  scroll.addView(listHolder)
+                  root.addView(scroll)
+
+                  setContentView(root)
+                  refresh()
+              }
+
+              private fun refresh() {
+                  listHolder.removeAllViews()
+                  for (v in videos) {
+                      if (filter != "Все" && v.category != filter) continue
+                      val row = LinearLayout(this).apply {
+                          orientation = LinearLayout.VERTICAL
+                          setPadding(dp(12), dp(12), dp(12), dp(12))
+                          setBackgroundColor(0xFFF5F5F5.toInt())
+                          layoutParams = LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) }
+                      }
+                      row.addView(TextView(this).apply {
+                          text = v.name; textSize = 16f; setTextColor(0xFF212121.toInt())
+                      })
+                      row.addView(TextView(this).apply {
+                          textSize = 13f
+                          setTextColor(0xFF757575.toInt())
+                          text = v.category + " · " + mb(v.size) + " МБ" +
+                              if (v.compressed > 0) " · сжато " + mb(v.compressed) + " МБ" else ""
+                      })
+                      row.setOnClickListener { showActionDialog(v) }
+                      row.setOnLongClickListener { confirmDelete(v); true }
+                      listHolder.addView(row)
+                  }
+                  val total = videos.sumOf { it.size }
+                  val comp = videos.sumOf { it.compressed }
+                  counter.text = "Всего: " + videos.size + " · занято " + mb(total) + " МБ" +
+                      (if (comp > 0) " · сжато " + mb(comp) + " МБ" else "")
+              }
+
+              private fun showCategoryDialog(uri: Uri) {
+                  val box = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(20), dp(12), dp(20), dp(12))
+                  }
+                  val dialog = AlertDialog.Builder(this).setView(box).create()
+                  for (c in categories.drop(1)) {
+                      box.addView(Button(this).apply {
+                          text = c
+                          setBackgroundColor(0xFF26A69A.toInt())
+                          setTextColor(0xFFFFFFFF.toInt())
+                          setOnClickListener { dialog.dismiss(); addVideo(uri, c) }
+                      }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
+                  }
+                  box.addView(Button(this).apply {
+                      text = "ОТМЕНА"
+                      setBackgroundColor(0xFF26A69A.toInt())
+                      setTextColor(0xFFFFFFFF.toInt())
+                      setOnClickListener { dialog.dismiss() }
+                  }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
+                  dialog.show()
+              }
+
+              private fun showActionDialog(v: Video) {
+                  val box = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(20), dp(12), dp(20), dp(12))
+                  }
+                  val dialog = AlertDialog.Builder(this).setView(box).create()
+                  box.addView(Button(this).apply {
+                      text = "СМОТРЕТЬ"
+                      setBackgroundColor(0xFF26A69A.toInt())
+                      setTextColor(0xFFFFFFFF.toInt())
+                      setOnClickListener { dialog.dismiss(); openPlayer(v) }
+                  }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
+                  box.addView(Button(this).apply {
+                      text = "СЖАТЬ И СОХРАНИТЬ"
+                      setBackgroundColor(0xFF26A69A.toInt())
+                      setTextColor(0xFFFFFFFF.toInt())
+                      setOnClickListener { dialog.dismiss(); compress(v) }
+                  }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
+                  box.addView(Button(this).apply {
+                      text = "ОТМЕНА"
+                      setBackgroundColor(0xFF26A69A.toInt())
+                      setTextColor(0xFFFFFFFF.toInt())
+                      setOnClickListener { dialog.dismiss() }
+                  }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
+                  dialog.show()
+              }
+
+              private fun addVideo(uri: Uri, category: String) {
+                  var name = "видео.mp4"
+                  var size = 0L
+                  contentResolver.query(uri, null, null, null, null)?.use { c ->
+                      if (c.moveToFirst()) {
+                          name = c.getString(c.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME)) ?: name
+                          size = c.getLong(c.getColumnIndexOrThrow(OpenableColumns.SIZE))
+                      }
+                  }
+                  val v = Video(uri, name, size)
+                  v.category = category
+                  videos.add(v)
+                  saveState()
+                  refresh()
+              }
+
+              private fun compress(v: Video) {
+                  Toast.makeText(this, "Сжимаю: " + v.name, Toast.LENGTH_SHORT).show()
+                  val tmp = File(cacheDir, "cmp_" + System.currentTimeMillis() + ".mp4")
+                  val edited = EditedMediaItem.Builder(MediaItem.fromUri(v.uri))
+                      .setEffects(Effects(emptyList(), listOf(Presentation.createForHeight(360))))
+                      .build()
+                  val transformer = Transformer.Builder(this)
+                      .addListener(object : Transformer.Listener {
+                          override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                              saveToDownloads(tmp, v)
+                          }
+                          override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                              tmp.delete()
+                              runOnUiThread {
+                                  Toast.makeText(this@MainActivity, "Ошибка сжатия", Toast.LENGTH_SHORT).show()
+                              }
+                          }
+                      })
+                      .build()
+                  transformer.start(edited, tmp.absolutePath)
+              }
+
+              private fun saveToDownloads(tmp: File, v: Video) {
+                  try {
+                      val values = ContentValues().apply {
+                          put(MediaStore.MediaColumns.DISPLAY_NAME, "360_" + v.name)
+                          put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+                          put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/Video-Khranilishche")
+                      }
+                      contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)?.let { outUri ->
+                          contentResolver.openOutputStream(outUri)?.use { os ->
+                              FileInputStream(tmp).use { it.copyTo(os) }
+                          }
+                          v.compressed = tmp.length()
+                      }
+                  } catch (_: Exception) {
+                  } finally {
+                      tmp.delete()
+                      saveState()
+                      refresh()
+                      Toast.makeText(this, "Сжатие готово", Toast.LENGTH_SHORT).show()
+                  }
+              }
+
+              private fun confirmDelete(v: Video) {
+                  AlertDialog.Builder(this)
+                      .setMessage("Удалить " + v.name + "?")
+                      .setPositiveButton("УДАЛИТЬ") { _, _ ->
+                          videos.remove(v)
+                          saveState()
+                          refresh()
+                      }
+                      .setNegativeButton("ОТМЕНА", null)
+                      .show()
+              }
+
+              private fun openPlayer(v: Video) {
+                  val i = Intent(this, PlayerActivity::class.java)
+                  i.putExtra("uri", v.uri.toString())
+                  i.putExtra("name", v.name)
+                  startActivity(i)
+              }
+
+              private fun saveState() {
+                  val sb = StringBuilder()
+                  for (v in videos) {
+                      sb.append(v.uri.toString()).append('\u0001').append(v.name).append('\u0001')
+                          .append(v.size).append('\u0001').append(v.category).append('\u0001')
+                          .append(v.compressed).append('\n')
+                  }
+                  getPreferences(Context.MODE_PRIVATE).edit().putString("videos", sb.toString()).apply()
+              }
+
+              private fun loadState() {
+                  val data = getPreferences(Context.MODE_PRIVATE).getString("videos", "") ?: ""
+                  for (line in data.split("\n")) {
+                      if (line.isEmpty()) continue
+                      val p = line.split("\u0001")
+                      if (p.size < 5) continue
+                      try {
+                          val v = Video(Uri.parse(p[0]), p[1], p[2].toLong())
+                          v.category = p[3]
+                          v.compressed = p[4].toLong()
+                          videos.add(v)
+                      } catch (_: Exception) {
+                      }
+                  }
+              }
+
+              private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+              private fun mb(b: Long): String = String.format(Locale.US, "%.1f", b / 1048576.0)
+
+              companion object {
+                  const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
+                  const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/video/storage/PlayerActivity.kt <<'EOF'
+          @file:OptIn(androidx.media3.common.util.UnstableApi::class)
+
+          package com.video.storage
+
+          import android.net.Uri
+          import android.os.Bundle
+          import android.view.Gravity
+          import android.view.View
+          import android.view.ViewGroup
+          import android.widget.Button
+          import android.widget.FrameLayout
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import androidx.appcompat.app.AppCompatActivity
+          import androidx.media3.common.MediaItem
+          import androidx.media3.common.PlaybackParameters
+          import androidx.media3.exoplayer.ExoPlayer
+          import androidx.media3.ui.AspectRatioFrameLayout
+          import androidx.media3.ui.PlayerView
+
+          class PlayerActivity : AppCompatActivity() {
+
+              private lateinit var player: ExoPlayer
+              private lateinit var playerView: PlayerView
+              private lateinit var titleView: TextView
+              private lateinit var controls: LinearLayout
+              private val speeds = floatArrayOf(0.5f, 1f, 1.5f, 2f)
+              private val labels = listOf("x0.5", "x1", "x1.5", "x2")
+              private var speedIndex = 1
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  player = ExoPlayer.Builder(this).build()
+
+                  val frame = FrameLayout(this).apply { setBackgroundColor(0xFF000000.toInt()) }
+
+                  playerView = PlayerView(this).apply {
+                      player = this@PlayerActivity.player
+                      useController = false
+                      resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                      layoutParams = FrameLayout.LayoutParams(MATCH, MATCH)
+                  }
+                  frame.addView(playerView)
+
+                  titleView = TextView(this).apply {
+                      text = intent.getStringExtra("name") ?: "Видео"
+                      textSize = 16f
+                      setTextColor(0xFFFFFFFF.toInt())
+                      setPadding(dp(12), dp(8), dp(12), dp(8))
+                      layoutParams = FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP)
+                  }
+                  frame.addView(titleView)
+
+                  controls = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      setBackgroundColor(0xAA212121.toInt())
+                      layoutParams = FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM)
+                  }
+                  controls.addView(controlButton("−10 С") { player.seekTo((player.currentPosition - 10000).coerceAtLeast(0)) })
+                  controls.addView(controlButton("ПЛЕЙ / ПАУЗА") {
+                      if (player.isPlaying) player.pause() else player.play()
+                  }, LinearLayout.LayoutParams(0, WRAP, 1.6f))
+                  controls.addView(controlButton("+10 С") { player.seekTo(player.currentPosition + 10000) })
+                  controls.addView(controlButton("x1") {
+                      speedIndex = (speedIndex + 1) % speeds.size
+                      player.playbackParameters = PlaybackParameters(speeds[speedIndex])
+                  }, LinearLayout.LayoutParams(0, WRAP, 1f))
+                  controls.addView(controlButton("ЭКРАН") {
+                      val full = controls.visibility == View.VISIBLE
+                      titleView.visibility = if (full) View.GONE else View.VISIBLE
+                      controls.visibility = if (full) View.GONE else View.VISIBLE
+                      playerView.setOnClickListener {
+                          if (controls.visibility == View.GONE) {
+                              titleView.visibility = View.VISIBLE
+                              controls.visibility = View.VISIBLE
+                          }
+                      }
+                  })
+                  frame.addView(controls)
+
+                  setContentView(frame)
+
+                  val uri = intent.getStringExtra("uri") ?: return
+                  player.setMediaItem(MediaItem.fromUri(Uri.parse(uri)))
+                  player.prepare()
+                  player.play()
+              }
+
+              private fun controlButton(text: String, onClick: () -> Unit): Button =
+                  Button(this).apply {
+                      this.text = text
+                      textSize = 12f
+                      setTextColor(0xFFFFFFFF.toInt())
+                      setBackgroundColor(0x00000000)
+                      setOnClickListener { onClick() }
+                  }
+
+              override fun onDestroy() {
+                  super.onDestroy()
+                  player.release()
+              }
+
+              private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+              companion object {
+                  const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
+                  const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
+              }
+          }
+          EOF
+
+      - name: Установить JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Установить Gradle 8.5
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.5'
+
+      - name: Собрать APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Отдать APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
