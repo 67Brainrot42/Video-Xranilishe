@@ -2,16 +2,15 @@
 
 package com.video.storage
 
+import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
-import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
+import android.provider.MediaStore
 import android.provider.OpenableColumns
-import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.Button
-import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -19,347 +18,286 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.media3.common.Effects
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MimeTypes
-import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.Presentation
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
 import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
-    private class Vid(val name: String, val path: String, val category: String,
-                      val sizeMb: Double, val compressedMb: Double)
+    private val categories = listOf("Все", "Видео", "Фильм", "Сериал", "Аниме", "Стрим", "Нарезка", "Клип")
+    private val videos = ArrayList<Video>()
+    private var filter = "Все"
+    private lateinit var counter: TextView
+    private lateinit var listHolder: LinearLayout
 
-    private val cats = listOf("Все", "Видео", "Фильм", "Сериал", "Аниме", "Стрим", "Нарезка", "Клип")
-    private val teal = Color.parseColor("#26A69A")
-    private val dark = Color.parseColor("#212121")
-    private val gray = Color.parseColor("#616161")
-
-    private val items = mutableListOf<Vid>()
-    private var activeCat = "Все"
-
-    private var pendingUri: Uri? = null
-    private var pendingName = ""
-    private var pendingSizeMb = 0.0
-    private var categoryDialog: AlertDialog? = null
-
-    private lateinit var listBox: LinearLayout
-    private lateinit var counterView: TextView
-    private lateinit var statusView: TextView
-    private lateinit var addBtn: Button
-    private val catViews = mutableListOf<TextView>()
+    private class Video(val uri: Uri, val name: String, val size: Long) {
+        var category: String = "Видео"
+        var compressed: Long = 0L
+    }
 
     private val pickVideo = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            pendingUri = uri
-            pendingName = queryName(uri)
-            pendingSizeMb = querySizeMb(uri)
-            showCategoryDialog()
+            try {
+                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: Exception) {
+            }
+            showCategoryDialog(uri)
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        loadSaved()
-        buildUi()
-    }
+        loadState()
 
-    private fun pad(v: Int): Int = (v * resources.displayMetrics.density).toInt()
-
-    private fun buildUi() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(0xFFFFFFFF.toInt())
+            setPadding(dp(16), dp(16), dp(16), dp(16))
         }
-        setContentView(root, ViewGroup.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         root.addView(TextView(this).apply {
-            text = "Видео-Хранилище"
-            textSize = 22f
-            setTextColor(dark)
-            setPadding(pad(16), pad(20), pad(16), pad(4))
+            text = "Видео-хранилище"
+            textSize = 24f
+            setTextColor(0xFF212121.toInt())
         })
 
-        counterView = TextView(this).apply {
+        counter = TextView(this).apply {
             textSize = 14f
-            setTextColor(gray)
-            setPadding(pad(16), 0, pad(16), pad(6))
+            setTextColor(0xFF616161.toInt())
+            setPadding(0, dp(6), 0, dp(6))
         }
-        root.addView(counterView)
+        root.addView(counter)
 
-        val chipsScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
-        val chips = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(pad(12), pad(2), pad(12), pad(6))
-        }
-        cats.forEach { c ->
-            val chip = TextView(this).apply {
+        val chipsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (c in categories) {
+            chipsRow.addView(Button(this).apply {
                 text = c
-                textSize = 14f
-                setPadding(pad(14), pad(8), pad(14), pad(8))
-                setOnClickListener {
-                    activeCat = c
-                    refreshChips()
-                    refreshList()
-                }
-            }
-            catViews.add(chip)
-            chips.addView(chip)
+                textSize = 12f
+                isAllCaps = false
+                setOnClickListener { filter = c; refresh() }
+            })
         }
-        chipsScroll.addView(chips)
-        root.addView(chipsScroll)
+        root.addView(android.widget.HorizontalScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(MATCH, WRAP)
+            addView(chipsRow)
+        })
 
-        statusView = TextView(this).apply {
-            textSize = 13f
-            setTextColor(teal)
-            setPadding(pad(16), 0, pad(16), pad(6))
-        }
-        root.addView(statusView)
-
-        listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val scroll = ScrollView(this)
-        scroll.addView(listBox, ViewGroup.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        root.addView(scroll, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-
-        addBtn = Button(this).apply {
+        root.addView(Button(this).apply {
             text = "ДОБАВИТЬ ВИДЕО"
-            setBackgroundColor(Color.parseColor("#E0E0E0"))
-            setTextColor(dark)
+            textSize = 16f
+            setBackgroundColor(0xFFE0E0E0.toInt())
+            setTextColor(0xFF212121.toInt())
             setOnClickListener { pickVideo.launch(arrayOf("video/*")) }
-        }
-        val addLp = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        addLp.setMargins(pad(12), pad(8), pad(12), pad(12))
-        root.addView(addBtn, addLp)
+        }, LinearLayout.LayoutParams(MATCH, WRAP))
 
-        refreshChips()
-        refreshList()
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(MATCH, 0, 1f)
+        }
+        listHolder = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        scroll.addView(listHolder)
+        root.addView(scroll)
+
+        setContentView(root)
+        refresh()
     }
 
-    private fun refreshChips() {
-        catViews.forEach { chip ->
-            val active = chip.text == activeCat
-            val bg = GradientDrawable()
-            bg.setColor(if (active) teal else Color.parseColor("#F0F0F0"))
-            bg.cornerRadius = pad(16).toFloat()
-            chip.background = bg
-            chip.setTextColor(if (active) Color.WHITE else dark)
-        }
-    }
-
-    private fun refreshList() {
-        listBox.removeAllViews()
-        items.filter { activeCat == "Все" || it.category == activeCat }.forEach { v ->
-            val row = TextView(this).apply {
-                text = v.name + "\n" + v.category + " · " + fmt(v.sizeMb) + " МБ · сжато " + fmt(v.compressedMb) + " МБ"
-                textSize = 15f
-                setTextColor(dark)
-                setPadding(pad(16), pad(12), pad(16), pad(12))
-                setOnClickListener {
-                    val intent = Intent(this@MainActivity, PlayerActivity::class.java)
-                    intent.putExtra("path", v.path)
-                    intent.putExtra("name", v.name)
-                    startActivity(intent)
-                }
-                setOnLongClickListener { confirmDelete(v); true }
+    private fun refresh() {
+        listHolder.removeAllViews()
+        for (v in videos) {
+            if (filter != "Все" && v.category != filter) continue
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), dp(12), dp(12), dp(12))
+                setBackgroundColor(0xFFF5F5F5.toInt())
+                layoutParams = LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) }
             }
-            val lp = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            listBox.addView(row, lp)
+            row.addView(TextView(this).apply {
+                text = v.name; textSize = 16f; setTextColor(0xFF212121.toInt())
+            })
+            row.addView(TextView(this).apply {
+                textSize = 13f
+                setTextColor(0xFF757575.toInt())
+                text = v.category + " · " + mb(v.size) + " МБ" +
+                    if (v.compressed > 0) " · сжато " + mb(v.compressed) + " МБ" else ""
+            })
+            row.setOnClickListener { showActionDialog(v) }
+            row.setOnLongClickListener { confirmDelete(v); true }
+            listHolder.addView(row)
         }
-        updateCounter()
+        val total = videos.sumOf { it.size }
+        val comp = videos.sumOf { it.compressed }
+        counter.text = "Всего: " + videos.size + " · занято " + mb(total) + " МБ" +
+            (if (comp > 0) " · сжато " + mb(comp) + " МБ" else "")
     }
 
-    private fun updateCounter() {
-        val total = items.sumOf { it.sizeMb }
-        val comp = items.sumOf { it.compressedMb }
-        counterView.text = "Всего: " + items.size + " · занято " + fmt(total) + " МБ · сжато " + fmt(comp) + " МБ"
-    }
-
-    private fun fmt(v: Double): String = String.format(Locale.US, "%.1f", v)
-
-    private fun showCategoryDialog() {
-        var chosen: String? = null
-        val rows = mutableListOf<TextView>()
+    private fun showCategoryDialog(uri: Uri) {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.WHITE)
+            setPadding(dp(20), dp(12), dp(20), dp(12))
         }
-        box.addView(TextView(this).apply {
-            text = "Куда добавить «" + pendingName + "»?"
-            textSize = 16f
-            setTextColor(dark)
-            setPadding(pad(20), pad(16), pad(20), pad(6))
-        })
-        cats.drop(1).forEach { c ->
-            val row = TextView(this).apply {
+        val dialog = AlertDialog.Builder(this).setView(box).create()
+        for (c in categories.drop(1)) {
+            box.addView(Button(this).apply {
                 text = c
-                textSize = 16f
-                setPadding(pad(20), pad(12), pad(20), pad(12))
-                setOnClickListener {
-                    chosen = c
-                    rows.forEach { r ->
-                        val sel = r.text == chosen
-                        val bg = GradientDrawable()
-                        bg.setColor(if (sel) teal else Color.parseColor("#F0F0F0"))
-                        bg.cornerRadius = pad(8).toFloat()
-                        r.background = bg
-                        r.setTextColor(if (sel) Color.WHITE else dark)
-                    }
-                }
-            }
-            rows.add(row)
-            box.addView(row, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).also {
-                it.setMargins(pad(12), pad(2), pad(12), pad(2))
-            })
+                setBackgroundColor(0xFF26A69A.toInt())
+                setTextColor(0xFFFFFFFF.toInt())
+                setOnClickListener { dialog.dismiss(); addVideo(uri, c) }
+            }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
         }
-        val btnRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END
-            setPadding(pad(12), pad(10), pad(12), pad(6))
-        }
-        val okBtn = Button(this).apply {
-            text = "СЖАТЬ И СОХРАНИТЬ"
-            setBackgroundColor(teal)
-            setTextColor(Color.WHITE)
-            textSize = 12f
-            setOnClickListener {
-                val cat = chosen
-                if (cat == null) {
-                    Toast.makeText(this@MainActivity, "Сначала выберите категорию", Toast.LENGTH_SHORT).show()
-                } else {
-                    categoryDialog?.dismiss()
-                    startCompression(cat)
-                }
-            }
-        }
-        val noBtn = Button(this).apply {
+        box.addView(Button(this).apply {
             text = "ОТМЕНА"
-            setBackgroundColor(teal)
-            setTextColor(Color.WHITE)
-            textSize = 12f
-            setOnClickListener { categoryDialog?.dismiss() }
-        }
-        btnRow.addView(noBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).also {
-            it.setMargins(pad(4), 0, pad(4), 0)
-        })
-        btnRow.addView(okBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2f).also {
-            it.setMargins(pad(4), 0, pad(4), 0)
-        })
-        box.addView(btnRow, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        categoryDialog = AlertDialog.Builder(this).setView(box).create()
-        categoryDialog?.show()
+            setBackgroundColor(0xFF26A69A.toInt())
+            setTextColor(0xFFFFFFFF.toInt())
+            setOnClickListener { dialog.dismiss() }
+        }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
+        dialog.show()
     }
 
-    private fun startCompression(category: String) {
-        val uri = pendingUri ?: return
-        statusView.text = "Сжимаю «" + pendingName + "»…"
-        addBtn.isEnabled = false
-        val outDir = File(filesDir, "videos").apply { mkdirs() }
-        val outFile = File(outDir, "vid_" + System.currentTimeMillis() + ".mp4")
-        val effects = Effects(emptyList(), listOf(Presentation.createForHeight(360)))
-        val edited = EditedMediaItem.Builder(MediaItem.fromUri(uri))
-            .setEffects(effects)
+    private fun showActionDialog(v: Video) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(12))
+        }
+        val dialog = AlertDialog.Builder(this).setView(box).create()
+        box.addView(Button(this).apply {
+            text = "СМОТРЕТЬ"
+            setBackgroundColor(0xFF26A69A.toInt())
+            setTextColor(0xFFFFFFFF.toInt())
+            setOnClickListener { dialog.dismiss(); openPlayer(v) }
+        }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
+        box.addView(Button(this).apply {
+            text = "СЖАТЬ И СОХРАНИТЬ"
+            setBackgroundColor(0xFF26A69A.toInt())
+            setTextColor(0xFFFFFFFF.toInt())
+            setOnClickListener { dialog.dismiss(); compress(v) }
+        }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
+        box.addView(Button(this).apply {
+            text = "ОТМЕНА"
+            setBackgroundColor(0xFF26A69A.toInt())
+            setTextColor(0xFFFFFFFF.toInt())
+            setOnClickListener { dialog.dismiss() }
+        }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
+        dialog.show()
+    }
+
+    private fun addVideo(uri: Uri, category: String) {
+        var name = "видео.mp4"
+        var size = 0L
+        contentResolver.query(uri, null, null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                name = c.getString(c.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME)) ?: name
+                size = c.getLong(c.getColumnIndexOrThrow(OpenableColumns.SIZE))
+            }
+        }
+        val v = Video(uri, name, size)
+        v.category = category
+        videos.add(v)
+        saveState()
+        refresh()
+    }
+
+    private fun compress(v: Video) {
+        Toast.makeText(this, "Сжимаю: " + v.name, Toast.LENGTH_SHORT).show()
+        val tmp = File(cacheDir, "cmp_" + System.currentTimeMillis() + ".mp4")
+        val edited = EditedMediaItem.Builder(MediaItem.fromUri(v.uri))
+            .setEffects(Effects(emptyList(), listOf(Presentation.createForHeight(360))))
             .build()
         val transformer = Transformer.Builder(this)
-            .setVideoMimeType(MimeTypes.VIDEO_H264)
             .addListener(object : Transformer.Listener {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                    runOnUiThread { finishCompression(outFile, category, true, null) }
+                    saveToDownloads(tmp, v)
                 }
                 override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
-                    runOnUiThread { finishCompression(outFile, category, false, exportException) }
+                    tmp.delete()
+                    runOnUiThread {
+                        Toast.makeText(this@MainActivity, "Ошибка сжатия", Toast.LENGTH_SHORT).show()
+                    }
                 }
             })
             .build()
-        transformer.start(edited, outFile.absolutePath)
+        transformer.start(edited, tmp.absolutePath)
     }
 
-    private fun finishCompression(outFile: File, category: String, ok: Boolean, err: Exception?) {
-        addBtn.isEnabled = true
-        if (ok) {
-            val compressedMb = outFile.length() / 1048576.0
-            items.add(Vid(pendingName, outFile.absolutePath, category, pendingSizeMb, compressedMb))
-            saveAll()
-            refreshList()
-            statusView.text = "Готово: " + pendingName + " сжато до " + fmt(compressedMb) + " МБ"
-        } else {
-            outFile.delete()
-            statusView.text = "Не удалось сжать видео"
-            Toast.makeText(this, "Ошибка сжатия: " + (err?.message ?: "неизвестная"), Toast.LENGTH_LONG).show()
+    private fun saveToDownloads(tmp: File, v: Video) {
+        try {
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, "360_" + v.name)
+                put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/Video-Khranilishche")
+            }
+            contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)?.let { outUri ->
+                contentResolver.openOutputStream(outUri)?.use { os ->
+                    FileInputStream(tmp).use { it.copyTo(os) }
+                }
+                v.compressed = tmp.length()
+            }
+        } catch (_: Exception) {
+        } finally {
+            tmp.delete()
+            saveState()
+            refresh()
+            Toast.makeText(this, "Сжатие готово", Toast.LENGTH_SHORT).show()
         }
     }
 
-    private fun confirmDelete(v: Vid) {
-        val dlg = AlertDialog.Builder(this)
-        dlg.setMessage("Удалить «" + v.name + "»?")
+    private fun confirmDelete(v: Video) {
+        AlertDialog.Builder(this)
+            .setMessage("Удалить " + v.name + "?")
             .setPositiveButton("УДАЛИТЬ") { _, _ ->
-                File(v.path).delete()
-                items.remove(v)
-                saveAll()
-                refreshList()
+                videos.remove(v)
+                saveState()
+                refresh()
             }
             .setNegativeButton("ОТМЕНА", null)
             .show()
     }
 
-    private fun queryName(uri: Uri): String {
-        var name = "видео"
-        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-            if (c.moveToFirst() && !c.isNull(0)) name = c.getString(0)
-        }
-        return name
+    private fun openPlayer(v: Video) {
+        val i = Intent(this, PlayerActivity::class.java)
+        i.putExtra("uri", v.uri.toString())
+        i.putExtra("name", v.name)
+        startActivity(i)
     }
 
-    private fun querySizeMb(uri: Uri): Double {
-        var size = 0L
-        contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
-            if (c.moveToFirst() && !c.isNull(0)) size = c.getLong(0)
+    private fun saveState() {
+        val sb = StringBuilder()
+        for (v in videos) {
+            sb.append(v.uri.toString()).append('\u0001').append(v.name).append('\u0001')
+                .append(v.size).append('\u0001').append(v.category).append('\u0001')
+                .append(v.compressed).append('\n')
         }
-        return size / 1048576.0
+        getPreferences(Context.MODE_PRIVATE).edit().putString("videos", sb.toString()).apply()
     }
 
-    private fun saveAll() {
-        val arr = JSONArray()
-        items.forEach { v ->
-            val o = JSONObject()
-            o.put("name", v.name)
-            o.put("path", v.path)
-            o.put("category", v.category)
-            o.put("sizeMb", v.sizeMb)
-            o.put("compressedMb", v.compressedMb)
-            arr.put(o)
-        }
-        getSharedPreferences("videos", Context.MODE_PRIVATE)
-            .edit().putString("data", arr.toString()).apply()
-    }
-
-    private fun loadSaved() {
-        items.clear()
-        val raw = getSharedPreferences("videos", Context.MODE_PRIVATE).getString("data", null) ?: return
-        try {
-            val arr = JSONArray(raw)
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                items.add(Vid(o.getString("name"), o.getString("path"), o.getString("category"),
-                    o.getDouble("sizeMb"), o.getDouble("compressedMb")))
+    private fun loadState() {
+        val data = getPreferences(Context.MODE_PRIVATE).getString("videos", "") ?: ""
+        for (line in data.split("\n")) {
+            if (line.isEmpty()) continue
+            val p = line.split("\u0001")
+            if (p.size < 5) continue
+            try {
+                val v = Video(Uri.parse(p[0]), p[1], p[2].toLong())
+                v.category = p[3]
+                v.compressed = p[4].toLong()
+                videos.add(v)
+            } catch (_: Exception) {
             }
-        } catch (e: Exception) {
-            items.clear()
         }
+    }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+    private fun mb(b: Long): String = String.format(Locale.US, "%.1f", b / 1048576.0)
+
+    companion object {
+        const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
+        const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
     }
 }
